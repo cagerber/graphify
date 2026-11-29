@@ -6,6 +6,7 @@ Full release notes with details on each version: [GitHub Releases](https://githu
 
 - Skills install nothing. Step 1 and the subcommand check run only an installed build of this fork (`+ext.`, at least `0.9.120+ext.2`), project environment first, and stop otherwise; a `graphify` on PATH that fails the same check also stops them. Earlier skill text could fetch and run stock `graphifyy` from the public index, which may pick a model backend from API keys in the environment.
 - Skills no longer offer a model backend. Their `extract` and `cluster-only` commands run with `GRAPHIFY_BACKEND=none`. The CLI and library options are unchanged.
+- The check finds the Python behind a `graphify` launcher by reading it (a Python shebang, or the sh launcher that uv and pip write) and stops on other launchers; FORK.md lists them.
 - On a machine with no accepted build the skill now stops at Step 1. The PowerShell blocks are checked as text only, not run.
 
 ## 0.9.123+ext.2 (2026-11-29, fork)

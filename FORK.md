@@ -273,6 +273,10 @@ HTML graph fetches its scripts from a CDN. Transcribing video downloads a speech
 Also not covered:
 
 - The installed skills trust a project `.venv` that reports a fork version. The always-on and rules text runs a bare `graphify query` or `update` without the skill check, and error messages in the code still suggest installs.
+- The skill check does not support these `graphify` launchers on PATH, and stops naming the reason:
+  shell shims such as pyenv or asdf and hand-written wrappers, relocatable sh launchers, a
+  `graphify.exe` seen from Git Bash, and, in PowerShell, pipx shims. The check reads a launcher and
+  never runs it.
 - The installed skills run the interpreter named in `graphify-out/.graphify_python`, and an installed
   git hook may too, so a project that ships that file chooses what runs.
 - The skills' `python -c` steps and `python -m graphify` can import modules from the project directory.

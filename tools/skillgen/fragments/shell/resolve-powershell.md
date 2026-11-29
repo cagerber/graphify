@@ -14,11 +14,17 @@ try:
 except metadata.PackageNotFoundError:
     sys.exit(3)
 found = re.fullmatch(r'([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]ext[.]([0-9]+)', version)
-sys.exit(0 if found and tuple(map(int, found.groups())) >= (0, 9, 120, 2) else 1)
+if not found or tuple(map(int, found.groups())) < (0, 9, 120, 2):
+    sys.exit(1)
+sys.stdout.write('graphify-fork-ok')
 '@
 # 0 accepted, 3 no graphifyy there, anything else rejected
 function Test-GraphifyPython($Python) {
-    try { & $Python -c $GfProbe 2>$null | Out-Null; return $LASTEXITCODE } catch { return 1 }
+    try {
+        $Out = & $Python -c $GfProbe 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$Out" -ne 'graphify-fork-ok') { return 1 }
+        return $LASTEXITCODE
+    } catch { return 1 }
 }
 function Stop-Graphify($Reason) {
     throw "graphify: $Reason Nothing was installed. Stop and ask the user to provide the fork build; never install graphify from a package index."
@@ -32,11 +38,18 @@ $GraphifyCmd = Get-Command graphify -ErrorAction SilentlyContinue
 if ($GraphifyCmd) {
     $BinDir = Split-Path $GraphifyCmd.Source
     $PathPython = Join-Path $BinDir 'python.exe'
+    # pip into a system or conda Python puts python.exe one level above Scripts.
+    if (-not (Test-Path $PathPython) -and (Split-Path $BinDir -Leaf) -eq 'Scripts') {
+        $PathPython = Join-Path (Split-Path $BinDir) 'python.exe'
+    }
     # A uv tool shim has no python.exe beside it; its interpreter is in the tool folder.
     if (-not (Test-Path $PathPython) -and $UvToolDir -and ($BinDir -eq "$(uv tool dir --bin 2>$null)".Trim())) {
         $PathPython = Join-Path $UvToolDir 'graphifyy\Scripts\python.exe'
     }
-    if (-not (Test-Path $PathPython) -or (Test-GraphifyPython $PathPython) -ne 0) {
+    if (-not (Test-Path $PathPython)) {
+        Stop-Graphify "cannot tell which Python runs the graphify on PATH ($($GraphifyCmd.Source)): it is not from a venv, system pip, conda or uv-managed tool environment (pipx shims are not supported)."
+    }
+    if ((Test-GraphifyPython $PathPython) -ne 0) {
         Stop-Graphify 'the graphify on PATH is not an accepted fork build.'
     }
 }

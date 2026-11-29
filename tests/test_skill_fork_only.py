@@ -99,7 +99,10 @@ def test_powershell_blocks_apply_the_same_rule(path):
         return
     assert len(blocks) == 2  # Step 1 and the subcommand guard
     for block in blocks:
-        assert ">= (0, 9, 120, 2)" in block
+        assert "< (0, 9, 120, 2)" in block
+        assert "-ne 'graphify-fork-ok'" in block
+        assert "(Split-Path $BinDir -Leaf) -eq 'Scripts'" in block  # system pip, conda
+        assert "pipx shims are not supported" in block
         assert "[+]ext[.]" in block
         assert "the graphify on PATH is not an accepted fork build" in block
         assert "Remove-Item -Force -ErrorAction SilentlyContinue graphify-out\\.graphify_python" in block
@@ -265,3 +268,91 @@ def test_a_project_cannot_pose_as_the_fork_from_the_working_directory(tmp_path):
     (info / "METADATA").write_text("Name: graphifyy\nVersion: 9.9.9+ext.9\n")
     result = world.run(_check_blocks("skill.md")["step1"])
     assert result.returncode != 0
+
+
+# --- launchers: read, never run through the wrong program --------------------
+
+
+def _launcher(world: World, text: str) -> None:
+    # `import` is a real program on some machines. A shell that is handed the
+    # check would call it.
+    world._script("import", f'echo "import $*" >> "{world.log}"\n')
+    target = world.bin / "graphify"
+    target.write_text(text, encoding="utf-8")
+    target.chmod(0o755)
+
+
+TRAMPOLINES = {
+    "uv-single-quoted": "#!/bin/sh\n'''exec' '{py}' \"$0\" \"$@\"\n' '''\n",
+    "pip-double-quoted": "#!/bin/sh\n'''exec' \"{py}\" \"$0\" \"$@\"\n' '''\n",
+}
+
+
+@posix_only
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("shape", TRAMPOLINES)
+@pytest.mark.parametrize("version,accepted", [(GOOD, True), ("0.9.123", False)])
+def test_sh_trampoline_is_read_and_its_python_checked(tmp_path, host, shape, version, accepted):
+    world = World(tmp_path)
+    python = tmp_path / "a b+c" / "bin" / "python"
+    _fake_python(python, version)
+    _launcher(world, TRAMPOLINES[shape].format(py=python))
+    result = world.run(_check_blocks(host)["guard"])
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert world.saved.read_text() == str(python)
+    else:
+        assert result.returncode != 0
+        assert "not an accepted fork build" in result.stderr
+    world.assert_no_install()
+
+
+@posix_only
+@pytest.mark.parametrize("shebang", ["#!/bin/sh", "#!/bin/bash", "#!/usr/bin/env bash", "MZ"])
+def test_other_launchers_stop_without_being_run(tmp_path, shebang):
+    world = World(tmp_path)
+    _launcher(world, f'{shebang}\necho "wrapper $*" >> "{world.log}"\n')
+    result = world.run(_check_blocks("skill.md")["step1"])
+    assert result.returncode != 0
+    assert "cannot tell which Python runs the graphify on PATH" in result.stderr
+    world.assert_no_install()
+
+
+@posix_only
+@pytest.mark.parametrize("shebang", ["#!/usr/bin/env python3", "#!{py} -sP"])
+def test_other_python_shebang_forms_are_accepted(tmp_path, shebang):
+    world = World(tmp_path)
+    python = world.bin / "python3"
+    if "{py}" in shebang:
+        python = tmp_path / "c++" / "bin" / "python3.12"
+        _fake_python(python, GOOD)
+    else:
+        python.unlink()
+        _fake_python(python, GOOD)
+        # sys.executable must be this wrapper, not one beside it
+    _launcher(world, shebang.format(py=python) + "\n")
+    result = world.run(_check_blocks("skill.md")["step1"])
+    assert result.returncode == 0, result.stderr
+    assert world.saved.read_text() == str(python.absolute())
+
+
+@posix_only
+def test_exit_status_alone_does_not_accept(tmp_path):
+    world = World(tmp_path)
+    silent = world.work / ".venv" / "bin" / "python"
+    silent.parent.mkdir(parents=True)
+    silent.write_text("#!/bin/sh\nexit 0\n")
+    silent.chmod(0o755)
+    result = world.run(_check_blocks("skill.md")["step1"])
+    assert result.returncode != 0
+    assert not world.saved.exists()
+
+
+@posix_only
+def test_windows_style_project_environment_keeps_its_pin(tmp_path):
+    world = World(tmp_path)
+    _fake_python(world.work / ".venv" / "Scripts" / "python.exe", "0.9.61+ext.2")
+    world.path_graphify(GOOD)
+    result = world.run(_check_blocks("skill.md")["step1"])
+    assert result.returncode != 0
+    assert ".venv holds a graphify that is not an accepted fork build" in result.stderr
