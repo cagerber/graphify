@@ -2,6 +2,10 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/Graphify-Labs/graphify/releases)
 
+## 0.9.123+ext.2 (2026-11-29, fork)
+
+- No code change since `ext.1`. A distributed `ext.1` wheel was built over stale build output and contained files that are not in its commit; do not use it. Build release wheels from a clean export of the commit.
+
 ## 0.9.123+ext.1 (2026-11-29, fork)
 
 - Merged upstream `v0.9.123` (upstream 0.9.121 to 0.9.123, below).
