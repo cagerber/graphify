@@ -181,6 +181,9 @@ re-check the upstream invariants this fork interacts with:
 - Extractor dispatch sites (`_get_extractor` → `_get_extractors`) and the unclassified-file
   surfacing path, which upstream refactors periodically.
 
+`tests/test_skill_fork_only.py` fails if a merge brings an index install or a backend option back into any
+skill file. The one interpreter check lives in `tools/skillgen/fragments/shell/resolve-*.md`.
+
 Then run the full suite: `env -u OPENAI_API_KEY -u GOOGLE_API_KEY -u GEMINI_API_KEY -u
 ANTHROPIC_API_KEY -u OPENROUTER_API_KEY uv run pytest -q -p no:randomly`, plus `ruff check`.
 
@@ -248,7 +251,8 @@ machine unless the user asks.
 | `label`, `cluster-only` and triage fall back to `claude -p` | No fallback. Without a request, `label` keeps saved or local names |
 | `extract_corpus_parallel()` defaults to `kimi` | No default backend |
 | `claude -p` runs in the project directory, so the project's `.claude/settings.json` can redirect it and run hooks | It runs in an empty private temporary directory and loads only your user settings (`--setting-sources user --strict-mcp-config`), so no skills, agents or MCP servers come from image folders or the directories above. Your own settings still apply; your MCP servers are not started, and a CLI without these flags fails |
-| The skill uses Gemini when a Gemini key is set | Only when the user names it |
+| The skill uses Gemini when a Gemini key is set | The skill never gives graphify a backend; its model-capable commands run with `GRAPHIFY_BACKEND=none` |
+| The skill installs `graphifyy` from the package index when it finds none | It installs nothing: it runs an installed build of this fork, at least `0.9.120+ext.2`, or stops |
 | The tokenizer table is downloaded when `graphify.llm` is imported | Downloaded on first use |
 | `tree` and `callflow-html` load unpinned CDN scripts | Exact versions with integrity hashes |
 
@@ -268,6 +272,7 @@ HTML graph fetches its scripts from a CDN. Transcribing video downloads a speech
 
 Also not covered:
 
+- The installed skills trust a project `.venv` that reports a fork version. The always-on and rules text runs a bare `graphify query` or `update` without the skill check, and error messages in the code still suggest installs.
 - The installed skills run the interpreter named in `graphify-out/.graphify_python`, and an installed
   git hook may too, so a project that ships that file chooses what runs.
 - The skills' `python -c` steps and `python -m graphify` can import modules from the project directory.

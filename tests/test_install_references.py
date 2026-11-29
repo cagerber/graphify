@@ -299,7 +299,9 @@ def test_claude_install_ships_lean_core_and_references(tmp_path):
     # ceiling has a little headroom for the #4762 per-block `.graphify_root` reads
     # (one line per Python block) and the A1 Graphify Cloud section, while staying
     # well under the monolith.
-    assert len(body.splitlines()) < 840
+    # Fork: Step 1 and the interpreter guard each carry the whole fork-only
+    # interpreter check, so that either one can run on its own.
+    assert len(body.splitlines()) < 920
     # The version stamp covers SKILL.md + references/ together.
     assert (skill_dir / ".graphify_version").read_text() == mainmod.__version__
     # The eight on-demand fragments all landed.

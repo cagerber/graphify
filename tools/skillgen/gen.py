@@ -565,6 +565,17 @@ _DEFAULT_WRITER_AGENT = ("general-purpose agent", '`subagent_type="general-purpo
 _WRITER_AGENT = {"pi-subagents": ("the `delegate` agent", "the `delegate` agent")}
 
 
+def _fill_resolvers(body: str) -> str:
+    """Fork: Step 1 and the subcommand guard share one interpreter check per shell."""
+    for slot, rel in (
+        ("@@RESOLVE_POSIX@@", "shell/resolve-posix.md"),
+        ("@@RESOLVE_POWERSHELL@@", "shell/resolve-powershell.md"),
+    ):
+        if slot in body:
+            body = body.replace(slot, _read_fragment(rel).rstrip("\n"))
+    return body
+
+
 def _render_core(platform: Platform) -> str:
     """Fill the shared core template's per-platform slots for this platform.
 
@@ -602,6 +613,7 @@ def _render_core(platform: Platform) -> str:
         .replace("@@HOOKS_TARGET@@", platform.hooks_target)
         .replace("@@EXTRA@@", extra)
     )
+    body = _fill_resolvers(body)  # Fork: after the install and guard slots that use it
     if "@@" in body:
         leftover = sorted(set(re.findall(r"@@\w+@@", body)))
         raise ValueError(f"unfilled core slots for '{platform.key}': {leftover}")
@@ -648,7 +660,7 @@ def render(platform: Platform) -> list[RenderedArtifact]:
     yields a single inline skill body.
     """
     if platform.bucket == "monolith":
-        body = _read_fragment(f"core/{platform.monolith}.md")
+        body = _fill_resolvers(_read_fragment(f"core/{platform.monolith}.md"))  # Fork
         return [RenderedArtifact(platform.skill_dst, body)]
 
     if platform.bucket != "split":
@@ -1475,6 +1487,61 @@ def _is_get_section_tool_line(line: str) -> bool:
 # baseline. Each predicate documents one sanctioned change-class; a blank line is
 # allowed because the multi-line fix blocks insert spacing. Anything else failing
 # all of these is an unsanctioned drift the round-trip must catch.
+def _is_fork_only_interpreter_fix_line(line: str) -> bool:
+    """Fork: Step 1 and the guard run only an installed fork and install nothing.
+
+    The shared resolver fragment's lines are the added side. The literals are the
+    removed v8 probe/install lines and the prose around the new check.
+    """
+    if line in _FORK_INTERPRETER_LINES:
+        return True
+    return line in _read_fragment("shell/resolve-posix.md").splitlines()
+
+
+_FORK_INTERPRETER_LINES = frozenset({
+    '          || "$PYTHON" -m pip install graphifyy -q --break-system-packages 2>&1 | tail -3',
+    '        "$PYTHON" -m pip install graphifyy -q 2>/dev/null \\',
+    '        *) "$_SHEBANG" -c "import graphify" 2>/dev/null && PYTHON="$_SHEBANG" ;;',
+    '        *[!a-zA-Z0-9/_.@-]*) ;;',
+    '        PYTHON="python3"',
+    '        PYTHON=$(head -1 "$GRAPHIFY_BIN" | tr -d \'#!\')',
+    '        _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)',
+    '        case "$PYTHON" in *[!a-zA-Z0-9/_.@-]*) PYTHON="python3" ;; esac',
+    '        if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi',
+    '        uv tool install --upgrade graphifyy -q 2>&1 | tail -3',
+    '    "$PYTHON" -c "import sys; open(\'graphify-out/.graphify_python\', \'w\').write(sys.executable)"',
+    '    GRAPHIFY_BIN=$(which graphify 2>/dev/null)',
+    '    _SHEBANG=$(head -1 "$GRAPHIFY_BIN" | tr -d \'#!\')',
+    '    _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)',
+    '    case "$_SHEBANG" in',
+    '    else',
+    '    esac',
+    '    if [ -n "$GRAPHIFY_BIN" ]; then',
+    '    if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi',
+    '    if command -v uv >/dev/null 2>&1; then',
+    '    mkdir -p graphify-out',
+    '# 1. uv tool installs — most reliable on modern Mac/Linux',
+    '# 2. Read shebang from graphify binary (pipx and direct pip installs)',
+    '# 3. Fall back to python3',
+    '# Detect the correct Python interpreter (handles uv tool, pipx, venv, system installs)',
+    '# Write interpreter path for all subsequent steps (persists across invocations)',
+    '## Interpreter guard for subcommands',
+    '---',
+    "Before running any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), check that `.graphify_python` exists. If it's missing (e.g. user deleted `graphify-out/`), re-resolve the interpreter first:",
+    'Before the first graphify command of a session that did not just run Step 1, including any subcommand below, run this check. It verifies the interpreter again and rewrites `.graphify_python`. If it fails, stop and show the user its message. After it, a bare `graphify` is either the accepted fork or not found; when it is not found, run `-m graphify` with the interpreter saved in `graphify-out/.graphify_python`.',
+    'GRAPHIFY_BIN=$(which graphify 2>/dev/null)',
+    'If the block exits non-zero, stop and show the user its message. If it succeeds, print nothing and move straight to Step 2.',
+    'If the import succeeds, print nothing and move straight to Step 2.',
+    '```',
+    '```bash',
+    'if ! "$PYTHON" -c "import graphify" 2>/dev/null; then',
+    'if [ ! -f graphify-out/.graphify_python ]; then',
+    'if [ -z "$PYTHON" ] && [ -n "$GRAPHIFY_BIN" ]; then',
+    'if [ -z "$PYTHON" ] && command -v uv >/dev/null 2>&1; then',
+    'if [ -z "$PYTHON" ]; then PYTHON="python3"; fi',
+})
+
+
 _SANCTIONED_MONOLITH_DIFFS = (
     _is_enum_line,
     _is_frontmatter_description_line,
@@ -1506,6 +1573,7 @@ _SANCTIONED_MONOLITH_DIFFS = (
     _is_when_to_build_guidance_line,
     _is_hub_bypass_check_fix_line,
     _is_get_section_tool_line,
+    _is_fork_only_interpreter_fix_line,
 )
 
 

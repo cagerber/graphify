@@ -300,7 +300,7 @@ def test_windows_frontmatter_name_and_shell_and_extra():
     # (graphify); a `graphify-windows` name broke skill discovery (#1635).
     assert core.startswith("---\nname: graphify\n")
     assert "```powershell" in core
-    assert "function Find-GraphifyPython" in core
+    assert "function Test-GraphifyPython" in core
     assert "## Troubleshooting" in core
     assert "### PowerShell 5.1: Vertical scrolling stops working" in core
     # The troubleshooting section sits before Honesty Rules, single separator.

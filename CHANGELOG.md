@@ -2,6 +2,12 @@
 
 Full release notes with details on each version: [GitHub Releases](https://github.com/Graphify-Labs/graphify/releases)
 
+## 0.9.123+ext.3 (2026-11-29, fork)
+
+- Skills install nothing. Step 1 and the subcommand check run only an installed build of this fork (`+ext.`, at least `0.9.120+ext.2`), project environment first, and stop otherwise; a `graphify` on PATH that fails the same check also stops them. Earlier skill text could fetch and run stock `graphifyy` from the public index, which may pick a model backend from API keys in the environment.
+- Skills no longer offer a model backend. Their `extract` and `cluster-only` commands run with `GRAPHIFY_BACKEND=none`. The CLI and library options are unchanged.
+- On a machine with no accepted build the skill now stops at Step 1. The PowerShell blocks are checked as text only, not run.
+
 ## 0.9.123+ext.2 (2026-11-29, fork)
 
 - No code change since `ext.1`. A distributed `ext.1` wheel was built over stale build output and contained files that are not in its commit; do not use it. Build release wheels from a clean export of the commit.

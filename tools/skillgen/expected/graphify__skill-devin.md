@@ -74,36 +74,63 @@ Follow these steps in order unless the fast path above applies.
 ### Step 1 - Ensure graphify is installed
 
 ```bash
-# Detect the correct Python interpreter (handles uv tool, pipx, venv, system installs)
+# Select an installed graphify fork. Never installs, upgrades or fetches anything.
+# Accepted: a graphifyy version X.Y.Z+ext.N of at least 0.9.120+ext.2, the first
+# build that calls no model unless asked.
+mkdir -p graphify-out
+rm -f graphify-out/.graphify_python
+# exit status: 0 accepted, 3 no graphifyy there, anything else rejected
+_gf_check() {
+    "$1" -c "
+import sys
+sys.path[:] = [p for p in sys.path if p]
+import re
+from importlib import metadata
+try:
+    version = metadata.version('graphifyy')
+except metadata.PackageNotFoundError:
+    sys.exit(3)
+found = re.fullmatch(r'([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]ext[.]([0-9]+)', version)
+sys.exit(0 if found and tuple(map(int, found.groups())) >= (0, 9, 120, 2) else 1)
+" >/dev/null 2>&1
+}
+_gf_stop() {
+    echo "graphify: $1 Nothing was installed. Stop and ask the user to provide the fork build; never install graphify from a package index." >&2
+    exit 1
+}
 PYTHON=""
-GRAPHIFY_BIN=$(which graphify 2>/dev/null)
-# 1. uv tool installs — most reliable on modern Mac/Linux
-if [ -z "$PYTHON" ] && command -v uv >/dev/null 2>&1; then
-    _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
-    if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
-fi
-# 2. Read shebang from graphify binary (pipx and direct pip installs)
-if [ -z "$PYTHON" ] && [ -n "$GRAPHIFY_BIN" ]; then
-    _SHEBANG=$(head -1 "$GRAPHIFY_BIN" | tr -d '#!')
-    case "$_SHEBANG" in
-        *[!a-zA-Z0-9/_.@-]*) ;;
-        *) "$_SHEBANG" -c "import graphify" 2>/dev/null && PYTHON="$_SHEBANG" ;;
-    esac
-fi
-# 3. Fall back to python3
-if [ -z "$PYTHON" ]; then PYTHON="python3"; fi
-if ! "$PYTHON" -c "import graphify" 2>/dev/null; then
-    if command -v uv >/dev/null 2>&1; then
-        uv tool install --upgrade graphifyy -q 2>&1 | tail -3
-        _UV_PY=$(uv tool run --from graphifyy python -c "import sys; print(sys.executable)" 2>/dev/null)
-        if [ -n "$_UV_PY" ]; then PYTHON="$_UV_PY"; fi
-    else
-        "$PYTHON" -m pip install graphifyy -q 2>/dev/null \
-          || "$PYTHON" -m pip install graphifyy -q --break-system-packages 2>&1 | tail -3
+# A graphify on PATH is what a bare command would run, so it must pass too.
+_GF_PATH_PY=""
+GRAPHIFY_BIN=$(command -v graphify 2>/dev/null || true)
+if [ -n "$GRAPHIFY_BIN" ]; then
+    _GF_PATH_PY=$(head -n 1 "$GRAPHIFY_BIN" | sed -n 's/^#!//p' | tr -d '\r')
+    case "$_GF_PATH_PY" in *[!a-zA-Z0-9/_.@-]*) _GF_PATH_PY="" ;; esac
+    if [ -z "$_GF_PATH_PY" ] || ! _gf_check "$_GF_PATH_PY"; then
+        _gf_stop "the graphify on PATH is not an accepted fork build."
     fi
 fi
-# Write interpreter path for all subsequent steps (persists across invocations)
-mkdir -p graphify-out
+# The project environment, then the active one: their version is the pin.
+for _GF_ENV in .venv "${VIRTUAL_ENV:-}"; do
+    if [ -z "$PYTHON" ] && [ -n "$_GF_ENV" ] && [ -x "$_GF_ENV/bin/python" ]; then
+        _GF_STATUS=0
+        _gf_check "$_GF_ENV/bin/python" || _GF_STATUS=$?
+        case "$_GF_STATUS" in
+            0) PYTHON="$_GF_ENV/bin/python" ;;
+            3) ;;
+            *) _gf_stop "$_GF_ENV holds a graphify that is not an accepted fork build." ;;
+        esac
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    _GF_UV_DIR=""
+    if command -v uv >/dev/null 2>&1; then _GF_UV_DIR=$(uv tool dir 2>/dev/null || true); fi
+    for _GF_CANDIDATE in "$_GF_PATH_PY" "${_GF_UV_DIR:+$_GF_UV_DIR/graphifyy/bin/python}" python3; do
+        if [ -z "$PYTHON" ] && [ -n "$_GF_CANDIDATE" ] && _gf_check "$_GF_CANDIDATE"; then
+            PYTHON="$_GF_CANDIDATE"
+        fi
+    done
+fi
+if [ -z "$PYTHON" ]; then _gf_stop "no accepted fork build is installed."; fi
 "$PYTHON" -c "import sys; open('graphify-out/.graphify_python', 'w', encoding='utf-8').write(sys.executable)"
 # Force UTF-8 I/O on Windows (prevents garbled CJK/non-ASCII output)
 export PYTHONUTF8=1
@@ -117,7 +144,7 @@ INPUT_PATH
 GRAPHIFY_ROOT_EOF
 ```
 
-If the import succeeds, print nothing and move straight to Step 2.
+If the block exits non-zero, stop and show the user its message. If it succeeds, print nothing and move straight to Step 2.
 
 **In every subsequent bash block, replace `python3` with `$(cat graphify-out/.graphify_python)` to use the correct interpreter.**
 
@@ -915,20 +942,67 @@ The graph is the map. Your job after the pipeline is to be the guide.
 
 ## Interpreter guard for subcommands
 
-Before running any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), check that `.graphify_python` exists. If it's missing (e.g. user deleted `graphify-out/`), re-resolve the interpreter first:
+Before the first graphify command of a session that did not just run Step 1, including any subcommand below, run this check. It verifies the interpreter again and rewrites `.graphify_python`. If it fails, stop and show the user its message. After it, a bare `graphify` is either the accepted fork or not found; when it is not found, run `-m graphify` with the interpreter saved in `graphify-out/.graphify_python`.
 
 ```bash
-if [ ! -f graphify-out/.graphify_python ]; then
-    GRAPHIFY_BIN=$(which graphify 2>/dev/null)
-    if [ -n "$GRAPHIFY_BIN" ]; then
-        PYTHON=$(head -1 "$GRAPHIFY_BIN" | tr -d '#!')
-        case "$PYTHON" in *[!a-zA-Z0-9/_.@-]*) PYTHON="python3" ;; esac
-    else
-        PYTHON="python3"
+# Select an installed graphify fork. Never installs, upgrades or fetches anything.
+# Accepted: a graphifyy version X.Y.Z+ext.N of at least 0.9.120+ext.2, the first
+# build that calls no model unless asked.
+mkdir -p graphify-out
+rm -f graphify-out/.graphify_python
+# exit status: 0 accepted, 3 no graphifyy there, anything else rejected
+_gf_check() {
+    "$1" -c "
+import sys
+sys.path[:] = [p for p in sys.path if p]
+import re
+from importlib import metadata
+try:
+    version = metadata.version('graphifyy')
+except metadata.PackageNotFoundError:
+    sys.exit(3)
+found = re.fullmatch(r'([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]ext[.]([0-9]+)', version)
+sys.exit(0 if found and tuple(map(int, found.groups())) >= (0, 9, 120, 2) else 1)
+" >/dev/null 2>&1
+}
+_gf_stop() {
+    echo "graphify: $1 Nothing was installed. Stop and ask the user to provide the fork build; never install graphify from a package index." >&2
+    exit 1
+}
+PYTHON=""
+# A graphify on PATH is what a bare command would run, so it must pass too.
+_GF_PATH_PY=""
+GRAPHIFY_BIN=$(command -v graphify 2>/dev/null || true)
+if [ -n "$GRAPHIFY_BIN" ]; then
+    _GF_PATH_PY=$(head -n 1 "$GRAPHIFY_BIN" | sed -n 's/^#!//p' | tr -d '\r')
+    case "$_GF_PATH_PY" in *[!a-zA-Z0-9/_.@-]*) _GF_PATH_PY="" ;; esac
+    if [ -z "$_GF_PATH_PY" ] || ! _gf_check "$_GF_PATH_PY"; then
+        _gf_stop "the graphify on PATH is not an accepted fork build."
     fi
-    mkdir -p graphify-out
-    "$PYTHON" -c "import sys; open('graphify-out/.graphify_python', 'w').write(sys.executable)"
 fi
+# The project environment, then the active one: their version is the pin.
+for _GF_ENV in .venv "${VIRTUAL_ENV:-}"; do
+    if [ -z "$PYTHON" ] && [ -n "$_GF_ENV" ] && [ -x "$_GF_ENV/bin/python" ]; then
+        _GF_STATUS=0
+        _gf_check "$_GF_ENV/bin/python" || _GF_STATUS=$?
+        case "$_GF_STATUS" in
+            0) PYTHON="$_GF_ENV/bin/python" ;;
+            3) ;;
+            *) _gf_stop "$_GF_ENV holds a graphify that is not an accepted fork build." ;;
+        esac
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    _GF_UV_DIR=""
+    if command -v uv >/dev/null 2>&1; then _GF_UV_DIR=$(uv tool dir 2>/dev/null || true); fi
+    for _GF_CANDIDATE in "$_GF_PATH_PY" "${_GF_UV_DIR:+$_GF_UV_DIR/graphifyy/bin/python}" python3; do
+        if [ -z "$PYTHON" ] && [ -n "$_GF_CANDIDATE" ] && _gf_check "$_GF_CANDIDATE"; then
+            PYTHON="$_GF_CANDIDATE"
+        fi
+    done
+fi
+if [ -z "$PYTHON" ]; then _gf_stop "no accepted fork build is installed."; fi
+"$PYTHON" -c "import sys; open('graphify-out/.graphify_python', 'w', encoding='utf-8').write(sys.executable)"
 ```
 
 ---

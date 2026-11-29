@@ -52,7 +52,7 @@ If a graph already exists, query it. With no graph, one targeted lookup ("where 
 
 If the user invoked `/graphify --help` or `/graphify -h` (with no other arguments), print the contents of the `## Usage` section above verbatim and stop. Do not run any commands, do not detect files, do not default the path to `.`. Just print the Usage block and return.
 
-**Fast path — existing graph:** Before doing anything else, check whether `graphify-out/graph.json` exists. The expected location is `graphify-out/graph.json` relative to the **current working directory** (i.e. the project root where you are running commands). If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it.
+**Fast path — existing graph:** Before doing anything else, resolve the output directory: `GRAPHIFY_OUT` from the environment, otherwise the same key in `.env`, `.env.local`, or `.env.shared` walking up to the git root, otherwise `graphify-out`. Check whether `<that>/graph.json` exists. If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run the check under `## Interpreter guard for subcommands`, then `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it. Later steps that say `graphify-out/` mean this same directory. The `graphify` process loads those env files itself.
 
 If no path was given, use `.` (current directory). Do not ask the user for a path.
 
@@ -123,7 +123,7 @@ This step has two parts: **structural extraction** (deterministic, free) and **s
 
 > **graphify needs no API key. Never ask the user for one, and never block on one.** Code is extracted structurally (AST) with no LLM and no key at all — a code-only corpus (the common `/graphify .` on a repo) skips semantic extraction entirely, so it needs nothing here: go straight to Part A and skip Part B. Semantic extraction (only for docs, papers, and images) is done by the host agent — the running session is the LLM. If you catch yourself about to prompt for, wait on, or stop because of a missing API key, that is a misread of this skill — proceed without one.
 
-**Never send files to an outside service the user did not ask for.** A `GEMINI_API_KEY`, `GOOGLE_API_KEY` or any other key in the environment is not a request. Use Gemini or another backend only when the user names it for this run (for example "use Gemini", or `--backend gemini`); then call `graphify.llm.extract_corpus_parallel(files, backend="gemini")` instead of dispatching subagents (needs `pip install 'graphifyy[gemini]'`; the default model is `gemini-3-flash-preview`, override with `GRAPHIFY_GEMINI_MODEL` or `--model`).
+**graphify never calls a model from this skill.** Semantic extraction is done by the host agent only. A key in the environment is not a request, and neither is a provider named in the conversation: do not give graphify a model backend as a command-line option, a function argument or an environment setting. Run `extract`, `cluster-only` and `label` only in the form the references give, with `GRAPHIFY_BACKEND=none`.
 
 On a host that dispatches subagents (e.g. Claude Code), dispatch them as written in Part B. On a host that runs the CLI directly in a terminal and cannot dispatch subagents, do not stall: a code-only corpus has no semantic work, so write the empty semantic file (Part B "Fast path") and continue to Part C; for a corpus with docs/papers/images, extract those inline yourself.
 
@@ -682,7 +682,7 @@ The graph is the map. Your job after the pipeline is to be the guide.
 
 ## Interpreter guard for subcommands
 
-Before running any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), check that `.graphify_python` exists. If it's missing (e.g. user deleted `graphify-out/`), re-resolve the interpreter first:
+Before the first graphify command of a session that did not just run Step 1, including the fast path, Step 0 and any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), run this check. It verifies the interpreter again and rewrites `.graphify_python`. If it fails, stop and show the user its message. After it, a bare `graphify` is either the accepted fork or not found; when it is not found, run `-m graphify` with the interpreter saved in `graphify-out/.graphify_python`.
 
 @@INTERP_GUARD@@
 

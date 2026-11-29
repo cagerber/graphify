@@ -55,7 +55,7 @@ If a graph already exists, query it. With no graph, one targeted lookup ("where 
 
 If the user invoked `/graphify --help` or `/graphify -h` (with no other arguments), print the contents of the `## Usage` section above verbatim and stop. Do not run any commands, do not detect files, do not default the path to `.`. Just print the Usage block and return.
 
-**Fast path — existing graph:** Before doing anything else, check whether `graphify-out/graph.json` exists. The expected location is `graphify-out/graph.json` relative to the **current working directory** (i.e. the project root where you are running commands). If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it.
+**Fast path — existing graph:** Before doing anything else, resolve the output directory: `GRAPHIFY_OUT` from the environment, otherwise the same key in `.env`, `.env.local`, or `.env.shared` walking up to the git root, otherwise `graphify-out`. Check whether `<that>/graph.json` exists. If it exists AND the user's request is a natural-language question about the codebase (e.g. "How does X work?", "What calls Y?", "Trace the data flow through Z") and NOT an explicit rebuild command (`--update`, `--cluster-only`, or a bare path/URL that implies fresh extraction): **skip Steps 1–5 entirely and jump straight to `## For /graphify query`.** Run the check under `## Interpreter guard for subcommands`, then `graphify query "<question>"` immediately. Do not run detect. Do not check corpus size. Do not ask the user to narrow. The graph is already built — use it. Later steps that say `graphify-out/` mean this same directory. The `graphify` process loads those env files itself.
 
 If no path was given, use `.` (current directory). Do not ask the user for a path.
 
@@ -70,58 +70,67 @@ Only when the path is one or more `https://github.com/...` URLs, or several loca
 ### Step 1 - Ensure graphify is installed
 
 ```powershell
-# Detect Python with graphify — uv/pipx-aware (fixes #831)
+# Select an installed graphify fork. Never installs, upgrades or fetches anything.
+# Accepted: a graphifyy version X.Y.Z+ext.N of at least 0.9.120+ext.2, the first
+# build that calls no model unless asked.
 New-Item -ItemType Directory -Force -Path graphify-out | Out-Null
+Remove-Item -Force -ErrorAction SilentlyContinue graphify-out\.graphify_python
+# Single quotes only: Windows PowerShell 5.1 mangles double quotes in native arguments.
+$GfProbe = @'
+import sys
+sys.path[:] = [p for p in sys.path if p]
+import re
+from importlib import metadata
+try:
+    version = metadata.version('graphifyy')
+except metadata.PackageNotFoundError:
+    sys.exit(3)
+found = re.fullmatch(r'([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]ext[.]([0-9]+)', version)
+sys.exit(0 if found and tuple(map(int, found.groups())) >= (0, 9, 120, 2) else 1)
+'@
+# 0 accepted, 3 no graphifyy there, anything else rejected
+function Test-GraphifyPython($Python) {
+    try { & $Python -c $GfProbe 2>$null | Out-Null; return $LASTEXITCODE } catch { return 1 }
+}
+function Stop-Graphify($Reason) {
+    throw "graphify: $Reason Nothing was installed. Stop and ask the user to provide the fork build; never install graphify from a package index."
+}
 $GRAPHIFY_PYTHON = $null
-
-function Find-GraphifyPython {
-    # 1. uv tool install — 'uv tool dir' is authoritative, respects UV_TOOL_DIR automatically
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-        $uvDir = (uv tool dir 2>$null).Trim()
-        if ($uvDir) {
-            $py = Join-Path $uvDir "graphifyy\Scripts\python.exe"
-            if (Test-Path $py) {
-                & $py -c "import graphify" 2>$null
-                if ($LASTEXITCODE -eq 0) { return $py }
-            }
-        }
+$UvToolDir = $null
+if (Get-Command uv -ErrorAction SilentlyContinue) { $UvToolDir = "$(uv tool dir 2>$null)".Trim() }
+# A graphify on PATH is what a bare command would run, so it must pass too.
+$PathPython = $null
+$GraphifyCmd = Get-Command graphify -ErrorAction SilentlyContinue
+if ($GraphifyCmd) {
+    $BinDir = Split-Path $GraphifyCmd.Source
+    $PathPython = Join-Path $BinDir 'python.exe'
+    # A uv tool shim has no python.exe beside it; its interpreter is in the tool folder.
+    if (-not (Test-Path $PathPython) -and $UvToolDir -and ($BinDir -eq "$(uv tool dir --bin 2>$null)".Trim())) {
+        $PathPython = Join-Path $UvToolDir 'graphifyy\Scripts\python.exe'
     }
-    # 2. pipx install — 'pipx environment' respects PIPX_HOME automatically
-    if (Get-Command pipx -ErrorAction SilentlyContinue) {
-        $venvs = (pipx environment --value PIPX_LOCAL_VENVS 2>$null).Trim()
-        if ($venvs) {
-            $py = Join-Path $venvs "graphifyy\Scripts\python.exe"
-            if (Test-Path $py) {
-                & $py -c "import graphify" 2>$null
-                if ($LASTEXITCODE -eq 0) { return $py }
-            }
-        }
+    if (-not (Test-Path $PathPython) -or (Test-GraphifyPython $PathPython) -ne 0) {
+        Stop-Graphify 'the graphify on PATH is not an accepted fork build.'
     }
-    # 3. Active venv / conda / pip-into-current-env
-    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($pyCmd) {
-        & $pyCmd.Source -c "import graphify" 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            return (& $pyCmd.Source -c "import sys; print(sys.executable)").Trim()
-        }
-    }
-    return $null
 }
-
-# Try to find the right Python (uv → pipx → active env)
-$GRAPHIFY_PYTHON = Find-GraphifyPython
-
-# Not found — install then re-detect
+# The project environment, then the active one: their version is the pin.
+foreach ($EnvDir in @('.venv', $env:VIRTUAL_ENV)) {
+    if ($GRAPHIFY_PYTHON -or -not $EnvDir) { continue }
+    $Candidate = Join-Path $EnvDir 'Scripts\python.exe'
+    if (-not (Test-Path $Candidate)) { continue }
+    $Status = Test-GraphifyPython $Candidate
+    if ($Status -eq 0) { $GRAPHIFY_PYTHON = $Candidate }
+    elseif ($Status -ne 3) { Stop-Graphify "$EnvDir holds a graphify that is not an accepted fork build." }
+}
 if (-not $GRAPHIFY_PYTHON) {
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-        uv tool install --upgrade graphifyy -q 2>&1 | Select-Object -Last 3
-    } else {
-        pip install graphifyy -q 2>&1 | Select-Object -Last 3
+    $Candidates = @($PathPython)
+    if ($UvToolDir) { $Candidates += Join-Path $UvToolDir 'graphifyy\Scripts\python.exe' }
+    $Candidates += 'python'
+    foreach ($Candidate in $Candidates) {
+        if ($Candidate -and (Test-GraphifyPython $Candidate) -eq 0) { $GRAPHIFY_PYTHON = $Candidate; break }
     }
-    $GRAPHIFY_PYTHON = Find-GraphifyPython
 }
-
-# Save interpreter path — all subsequent steps read this.
+if (-not $GRAPHIFY_PYTHON) { Stop-Graphify 'no accepted fork build is installed.' }
+$GRAPHIFY_PYTHON = "$(& $GRAPHIFY_PYTHON -c 'import sys; print(sys.executable)')".Trim()
 # `Out-File -Encoding utf8` always writes a BOM on Windows PowerShell 5.1 (utf8NoBOM
 # only exists from PowerShell 6), and that BOM rides into the saved path, so the hook
 # rebuild fails with WinError 123 (#3028). WriteAllText with an explicit BOM-less
@@ -139,7 +148,7 @@ INPUT_PATH
 [System.IO.File]::WriteAllText((Join-Path $PWD 'graphify-out\.graphify_root'), (Resolve-Path $InputPathRaw.Trim()).Path, $Utf8NoBom)
 ```
 
-If the import succeeds, print nothing and move straight to Step 2.
+If the block fails, stop and show the user its message. If it succeeds, print nothing and move straight to Step 2.
 
 **In every subsequent block, run Python through the saved interpreter — `& (Get-Content graphify-out\.graphify_python)` in place of a bare `python3` — so every step uses the interpreter that actually has graphify.**
 
@@ -198,7 +207,7 @@ This step has two parts: **structural extraction** (deterministic, free) and **s
 
 > **graphify needs no API key. Never ask the user for one, and never block on one.** Code is extracted structurally (AST) with no LLM and no key at all — a code-only corpus (the common `/graphify .` on a repo) skips semantic extraction entirely, so it needs nothing here: go straight to Part A and skip Part B. Semantic extraction (only for docs, papers, and images) is done by the host agent — the running session is the LLM. If you catch yourself about to prompt for, wait on, or stop because of a missing API key, that is a misread of this skill — proceed without one.
 
-**Never send files to an outside service the user did not ask for.** A `GEMINI_API_KEY`, `GOOGLE_API_KEY` or any other key in the environment is not a request. Use Gemini or another backend only when the user names it for this run (for example "use Gemini", or `--backend gemini`); then call `graphify.llm.extract_corpus_parallel(files, backend="gemini")` instead of dispatching subagents (needs `pip install 'graphifyy[gemini]'`; the default model is `gemini-3-flash-preview`, override with `GRAPHIFY_GEMINI_MODEL` or `--model`).
+**graphify never calls a model from this skill.** Semantic extraction is done by the host agent only. A key in the environment is not a request, and neither is a provider named in the conversation: do not give graphify a model backend as a command-line option, a function argument or an environment setting. Run `extract`, `cluster-only` and `label` only in the form the references give, with `GRAPHIFY_BACKEND=none`.
 
 On a host that dispatches subagents (e.g. Claude Code), dispatch them as written in Part B. On a host that runs the CLI directly in a terminal and cannot dispatch subagents, do not stall: a code-only corpus has no semantic work, so write the empty semantic file (Part B "Fast path") and continue to Part C; for a corpus with docs/papers/images, extract those inline yourself.
 
@@ -781,22 +790,76 @@ The graph is the map. Your job after the pipeline is to be the guide.
 
 ## Interpreter guard for subcommands
 
-Before running any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), check that `.graphify_python` exists. If it's missing (e.g. user deleted `graphify-out/`), re-resolve the interpreter first:
+Before the first graphify command of a session that did not just run Step 1, including the fast path, Step 0 and any subcommand below (`--update`, `--cluster-only`, `query`, `path`, `explain`, `add`), run this check. It verifies the interpreter again and rewrites `.graphify_python`. If it fails, stop and show the user its message. After it, a bare `graphify` is either the accepted fork or not found; when it is not found, run `-m graphify` with the interpreter saved in `graphify-out/.graphify_python`.
 
 ```powershell
-if (-not (Test-Path graphify-out\.graphify_python)) {
-    $GRAPHIFY_PYTHON = $null
-    $graphifyCmd = Get-Command graphify -ErrorAction SilentlyContinue
-    if ($graphifyCmd) {
-        # The interpreter that owns the graphify entry point sits next to it
-        # (<env>\Scripts\python.exe for uv tool, pipx, and venv installs).
-        $py = Join-Path (Split-Path $graphifyCmd.Source) "python.exe"
-        if (Test-Path $py) { $GRAPHIFY_PYTHON = $py }
-    }
-    if (-not $GRAPHIFY_PYTHON) { $GRAPHIFY_PYTHON = "python" }
-    New-Item -ItemType Directory -Force -Path graphify-out | Out-Null
-    & $GRAPHIFY_PYTHON -c "import sys; open('graphify-out/.graphify_python', 'w', encoding='utf-8').write(sys.executable)"
+# Select an installed graphify fork. Never installs, upgrades or fetches anything.
+# Accepted: a graphifyy version X.Y.Z+ext.N of at least 0.9.120+ext.2, the first
+# build that calls no model unless asked.
+New-Item -ItemType Directory -Force -Path graphify-out | Out-Null
+Remove-Item -Force -ErrorAction SilentlyContinue graphify-out\.graphify_python
+# Single quotes only: Windows PowerShell 5.1 mangles double quotes in native arguments.
+$GfProbe = @'
+import sys
+sys.path[:] = [p for p in sys.path if p]
+import re
+from importlib import metadata
+try:
+    version = metadata.version('graphifyy')
+except metadata.PackageNotFoundError:
+    sys.exit(3)
+found = re.fullmatch(r'([0-9]+)[.]([0-9]+)[.]([0-9]+)[+]ext[.]([0-9]+)', version)
+sys.exit(0 if found and tuple(map(int, found.groups())) >= (0, 9, 120, 2) else 1)
+'@
+# 0 accepted, 3 no graphifyy there, anything else rejected
+function Test-GraphifyPython($Python) {
+    try { & $Python -c $GfProbe 2>$null | Out-Null; return $LASTEXITCODE } catch { return 1 }
 }
+function Stop-Graphify($Reason) {
+    throw "graphify: $Reason Nothing was installed. Stop and ask the user to provide the fork build; never install graphify from a package index."
+}
+$GRAPHIFY_PYTHON = $null
+$UvToolDir = $null
+if (Get-Command uv -ErrorAction SilentlyContinue) { $UvToolDir = "$(uv tool dir 2>$null)".Trim() }
+# A graphify on PATH is what a bare command would run, so it must pass too.
+$PathPython = $null
+$GraphifyCmd = Get-Command graphify -ErrorAction SilentlyContinue
+if ($GraphifyCmd) {
+    $BinDir = Split-Path $GraphifyCmd.Source
+    $PathPython = Join-Path $BinDir 'python.exe'
+    # A uv tool shim has no python.exe beside it; its interpreter is in the tool folder.
+    if (-not (Test-Path $PathPython) -and $UvToolDir -and ($BinDir -eq "$(uv tool dir --bin 2>$null)".Trim())) {
+        $PathPython = Join-Path $UvToolDir 'graphifyy\Scripts\python.exe'
+    }
+    if (-not (Test-Path $PathPython) -or (Test-GraphifyPython $PathPython) -ne 0) {
+        Stop-Graphify 'the graphify on PATH is not an accepted fork build.'
+    }
+}
+# The project environment, then the active one: their version is the pin.
+foreach ($EnvDir in @('.venv', $env:VIRTUAL_ENV)) {
+    if ($GRAPHIFY_PYTHON -or -not $EnvDir) { continue }
+    $Candidate = Join-Path $EnvDir 'Scripts\python.exe'
+    if (-not (Test-Path $Candidate)) { continue }
+    $Status = Test-GraphifyPython $Candidate
+    if ($Status -eq 0) { $GRAPHIFY_PYTHON = $Candidate }
+    elseif ($Status -ne 3) { Stop-Graphify "$EnvDir holds a graphify that is not an accepted fork build." }
+}
+if (-not $GRAPHIFY_PYTHON) {
+    $Candidates = @($PathPython)
+    if ($UvToolDir) { $Candidates += Join-Path $UvToolDir 'graphifyy\Scripts\python.exe' }
+    $Candidates += 'python'
+    foreach ($Candidate in $Candidates) {
+        if ($Candidate -and (Test-GraphifyPython $Candidate) -eq 0) { $GRAPHIFY_PYTHON = $Candidate; break }
+    }
+}
+if (-not $GRAPHIFY_PYTHON) { Stop-Graphify 'no accepted fork build is installed.' }
+$GRAPHIFY_PYTHON = "$(& $GRAPHIFY_PYTHON -c 'import sys; print(sys.executable)')".Trim()
+# `Out-File -Encoding utf8` always writes a BOM on Windows PowerShell 5.1 (utf8NoBOM
+# only exists from PowerShell 6), and that BOM rides into the saved path, so the hook
+# rebuild fails with WinError 123 (#3028). WriteAllText with an explicit BOM-less
+# encoding writes the bytes POSIX writes, and adds no trailing newline.
+$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText((Join-Path $PWD 'graphify-out\.graphify_python'), [string]$GRAPHIFY_PYTHON, $Utf8NoBom)
 ```
 
 ## For --update and --cluster-only
@@ -807,7 +870,7 @@ Both are non-default subcommands. `--update` re-extracts only new or changed fil
 
 ## For /graphify query
 
-When `graphify-out/graph.json` already exists and the user asks a question about the corpus, answer from the graph rather than rebuilding it:
+When the resolved output directory's `graph.json` already exists and the user asks a question about the corpus, answer from the graph rather than rebuilding it:
 
 ```powershell
 graphify query "<question>"
@@ -848,7 +911,7 @@ It connects over MCP, so the user keeps working in this same agent.
 
 If vertical scrolling breaks in PowerShell after running graphify, this is caused by ANSI escape sequences from the `graspologic` library. Graphify v0.3.10+ suppresses this output, but if you still see the issue:
 
-1. **Upgrade graphify**: `pip install --upgrade graphifyy`
+1. **Check the graphify version**: ask the user for a newer fork build; never install graphify from a package index
 2. **Use Windows Terminal** instead of the legacy PowerShell console — Windows Terminal handles ANSI codes correctly
 3. **Reset your terminal**: close and reopen PowerShell
 4. **Skip Leiden**: uninstall its backend (`pip uninstall graspologic` on Python < 3.13, `pip uninstall graspologic-native` on Python 3.13+) and graphify will fall back to NetworkX's built-in Louvain algorithm, which produces no ANSI output
