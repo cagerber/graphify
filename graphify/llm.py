@@ -12,6 +12,7 @@ import json
 import ntpath  # Fork: _refuse_local_claude
 import os
 import re
+import shlex
 import shutil  # Fork: _claude_cli_cwd
 import subprocess
 import sys
@@ -2011,6 +2012,14 @@ def _claude_cli_supports_json_schema(claude_cmd: str) -> bool:
     return supported
 
 
+def _claude_cli_args(command: str) -> list[str]:
+    try:
+        extra = shlex.split(os.environ.get("GRAPHIFY_CLAUDE_CLI_ARGS", ""))
+    except ValueError as exc:
+        raise ValueError(f"Invalid GRAPHIFY_CLAUDE_CLI_ARGS: {exc}") from exc
+    return [command, "-p", "--output-format", "json", "--no-session-persistence", *extra]
+
+
 def _call_claude_cli(user_message: str, max_tokens: int = 8192, *, deep_mode: bool = False, images: list[_ImageRef] | None = None) -> dict:
     """Call Claude via the locally-installed Claude Code CLI (`claude -p`).
 
@@ -2087,13 +2096,9 @@ def _call_claude_cli(user_message: str, max_tokens: int = 8192, *, deep_mode: bo
         + "preamble, no markdown fences.\n\n"
         + user_message
     )
-    cli_args = [
-        claude_cmd, "-p",
-        "--output-format", "json",
-        "--no-session-persistence",
-        *_CLAUDE_CLI_ISOLATION,  # Fork
-        *add_dir_args,
-    ]
+    cli_args = _claude_cli_args(claude_cmd)
+    cli_args.extend(_CLAUDE_CLI_ISOLATION)  # Fork: after GRAPHIFY_CLAUDE_CLI_ARGS, so these come last
+    cli_args.extend(add_dir_args)
     # claude-cli defaults to Opus, which is overkill for the structured-JSON
     # extraction graphify performs. GRAPHIFY_CLAUDE_CLI_MODEL=haiku (or
     # sonnet, or a full model ID like claude-haiku-4-5-20251001) lets users
@@ -3422,7 +3427,7 @@ def _call_llm(
                 raise RuntimeError("Claude Code CLI not found on $PATH")
         elif shutil.which("claude") is None:
             raise RuntimeError("Claude Code CLI not found on $PATH")
-        cli_args = [claude_cmd, "-p", "--output-format", "json", "--no-session-persistence"]
+        cli_args = _claude_cli_args(claude_cmd)
         cli_args.extend(_CLAUDE_CLI_ISOLATION)  # Fork
         cli_model = (
             mdl if model is not None

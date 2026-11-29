@@ -4,7 +4,7 @@
 paths or product names. Consumer integration docs live in the consuming repo.
 
 Upstream: [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) — default branch `v8`.
-Base of this fork: tag **`v0.9.120`**, i.e. this delta applies to upstream `v0.9.120` as-is.
+Base of this fork: tag **`v0.9.123`**, i.e. this delta applies to upstream `v0.9.123` as-is.
 
 Version scheme: **`<upstream version>+ext.<n>`** — a PEP 440 *local version segment*. `0.9.61-ext.1`
 is not a legal version string (anything before the `+` parses as a pre-release marker, and `ext` is
@@ -157,8 +157,8 @@ python scripts/upstream_footprint.py          # per-file surface
 python scripts/upstream_footprint.py --check  # exits 1 on rewritten upstream prose
 ```
 
-Surface of this delta against `v0.9.120`: **40 fork-only files** and **122 upstream-owned files**
-modified (`+1445 / -478`; most are the generated skill copies under `graphify/` and
+Surface of this delta against `v0.9.123`: **40 fork-only files** and **129 upstream-owned files**
+modified (`+1466 / -496`; most are the generated skill copies under `graphify/` and
 `tools/skillgen/expected/`), with zero rewritten upstream comments or docstrings (one waiver, recorded in
 `scripts/upstream_footprint_allow.txt`: upstream's mojibake em dash inside the hook payload that is
 installed into users' `.git/hooks`, which would otherwise ship corrupted bytes). The numbers come from
@@ -173,6 +173,11 @@ re-check the upstream invariants this fork interacts with:
   snippet with only `Path`/`os` in scope.
 - Hidden `--out`-style plumbing: an upstream option added near a fork call site must survive the
   merge (an auto-merge once silently dropped upstream's `_out = os.environ.get(...)` line).
+- The native plugin files (`.claude-plugin/`, `.codex-plugin/`, `hooks/`, `skills/`) are generated
+  from the package: run `python scripts/sync_plugin_manifests.py`. Upstream's committed copies carry
+  upstream's skill text, which breaks *Where data goes*, and install the stock package.
+- `GRAPHIFY_CLAUDE_CLI_ARGS` is added to `claude -p` before `_CLAUDE_CLI_ISOLATION`, which stays
+  last. It is read from your own environment, never from a project's `.env` files.
 - Extractor dispatch sites (`_get_extractor` → `_get_extractors`) and the unclassified-file
   surfacing path, which upstream refactors periodically.
 
